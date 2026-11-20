@@ -1,0 +1,10 @@
+/database/*.sqlite
+!/database/demo.sqlite
+/database/*.sqlite-shm
+/database/*.sqlite-wal
+
+/vendor/
+.phpunit.cache/
+.env
+.vscode/
+*.log
