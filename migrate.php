@@ -2,11 +2,16 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/config/database.php';
+
 $databasePath = $argv[1]
     ?? __DIR__ . '/database/repairs.sqlite';
 
 $migrationPath = __DIR__
     . '/database/migrations/001_service_center.sql';
+
+$secondMigrationPath = __DIR__
+    . '/database/migrations/002_details_changed_event.sql';
 
 if (!is_file($databasePath)) {
     fwrite(STDERR, "Database file not found.\n");
@@ -85,9 +90,18 @@ try {
         );
     }
 
+    $secondMigration = file_get_contents($secondMigrationPath);
+
+    if ($secondMigration === false) {
+        throw new RuntimeException(
+            'Could not read second migration file.'
+        );
+    }
+
     $pdo->beginTransaction();
 
     $pdo->exec($migration);
+    $pdo->exec($secondMigration);
 
     $after = (int) $pdo
         ->query('SELECT COUNT(*) FROM repairs')

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-const DATABASE_SCHEMA_VERSION = 1;
+const DATABASE_SCHEMA_VERSION = 2;
 
 function getDatabaseConnection(?string $databasePath = null): PDO
 {
@@ -42,6 +42,15 @@ function getDatabaseConnection(?string $databasePath = null): PDO
         return $pdo;
     }
 
+    if ($version === 1) {
+        upgradeDatabaseFromVersionOne(
+            $pdo,
+            $databaseDirectory . '/migrations/002_details_changed_event.sql'
+        );
+
+        return $pdo;
+    }
+
     if ($version !== 0) {
         throw new RuntimeException(
             'Unbekannte Datenbankversion: ' . $version . '. '
@@ -70,6 +79,53 @@ function getDatabaseConnection(?string $databasePath = null): PDO
     );
 
     return $pdo;
+}
+
+function upgradeDatabaseFromVersionOne(PDO $pdo, string $migrationPath): void
+{
+    $migration = file_get_contents($migrationPath);
+
+    if ($migration === false) {
+        throw new RuntimeException(
+            'Die Migration auf Version 2 konnte nicht geladen werden.'
+        );
+    }
+
+    $pdo->beginTransaction();
+
+    try {
+        $pdo->exec($migration);
+
+        $version = (int) $pdo
+            ->query('PRAGMA user_version')
+            ->fetchColumn();
+
+        if ($version !== DATABASE_SCHEMA_VERSION) {
+            throw new RuntimeException(
+                'Die Datenbank konnte nicht auf Version '
+                . DATABASE_SCHEMA_VERSION . ' gebracht werden.'
+            );
+        }
+
+        $foreignKeyErrors = $pdo
+            ->query('PRAGMA foreign_key_check')
+            ->fetchAll(PDO::FETCH_ASSOC);
+
+        if ($foreignKeyErrors !== []) {
+            throw new RuntimeException(
+                'Die Fremdschlüsselprüfung nach der Migration ist fehlgeschlagen.'
+            );
+        }
+
+        $pdo->commit();
+    } catch (Throwable $error) {
+
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+
+        throw $error;
+    }
 }
 
 function initializeSchema(PDO $pdo, string $schemaPath): void

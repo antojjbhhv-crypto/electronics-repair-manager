@@ -29,7 +29,8 @@ const EVENT_LABELS = [
     'note_added' => 'Notiz hinzugefügt',
     'employee_assigned' => 'Mitarbeiterzuweisung',
     'archived' => 'Archiviert',
-    'migration_imported' => 'Aus früherer Version übernommen'
+    'migration_imported' => 'Aus früherer Version übernommen',
+    'details_changed' => 'Auftragsdaten geändert'
 ];
 
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
@@ -61,6 +62,9 @@ if ($repair === null) {
 }
 
 $isArchived = $repair['archived_at'] !== null;
+$nextStatuses = $isArchived
+    ? []
+    : RepairRepository::allowedNextStatuses((string) $repair['status']);
 
 if (!isset($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
@@ -405,80 +409,88 @@ renderHeader(
 
             <h2>Status ändern</h2>
 
-            <form
-                method="POST"
-                action="repair-details.php?id=<?= (int) $id ?>"
-                class="stacked-form"
-                onsubmit="var s=this.new_status.value;if(s==='Abgeschlossen'&&!confirm('Auftrag als abgeschlossen markieren und archivieren?')){return false;}if(s==='Storniert'&&!confirm('Auftrag wirklich stornieren?')){return false;}return true;"
-            >
+            <?php if ($nextStatuses === []): ?>
 
-                <input
-                    type="hidden"
-                    name="csrf_token"
-                    value="<?= escapeHtml($_SESSION['csrf_token']) ?>"
-                >
+                <p class="notice">
+                    Dieser Auftrag hat einen Endstatus erreicht und kann
+                    nicht weiter geändert werden.
+                </p>
 
-                <input type="hidden" name="action" value="status">
+            <?php else: ?>
 
-                <div class="form-group">
-                    <label for="new_status">Neuer Status</label>
-
-                    <select id="new_status" name="new_status">
-                        <?php foreach (REPAIR_STATUSES as $status): ?>
-                            <option
-                                value="<?= escapeHtml($status) ?>"
-                                <?= $repair['status'] === $status ? 'selected' : '' ?>
-                            >
-                                <?= escapeHtml($status) ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="status_note">
-                        Notiz zur Statusänderung (optional)
-                    </label>
-
-                    <input
-                        type="text"
-                        id="status_note"
-                        name="note"
-                        maxlength="300"
-                    >
-                </div>
-
-                <div class="form-actions">
-                    <button type="submit" class="button">
-                        Status ändern
-                    </button>
-                </div>
-
-            </form>
-
-            <?php if ($repair['status'] !== 'Storniert'): ?>
                 <form
                     method="POST"
-                    action="cancel-repair.php"
-                    class="inline-form"
-                    onsubmit="return confirm('Auftrag wirklich stornieren?');"
+                    action="repair-details.php?id=<?= (int) $id ?>"
+                    class="stacked-form"
+                    onsubmit="var s=this.new_status.value;if(s==='Abgeschlossen'&&!confirm('Auftrag als abgeschlossen markieren und archivieren?')){return false;}if(s==='Storniert'&&!confirm('Auftrag wirklich stornieren?')){return false;}return true;"
                 >
+
                     <input
                         type="hidden"
                         name="csrf_token"
                         value="<?= escapeHtml($_SESSION['csrf_token']) ?>"
                     >
 
-                    <input
-                        type="hidden"
-                        name="id"
-                        value="<?= (int) $id ?>"
-                    >
+                    <input type="hidden" name="action" value="status">
 
-                    <button type="submit" class="button-danger">
-                        Auftrag stornieren
-                    </button>
+                    <div class="form-group">
+                        <label for="new_status">Neuer Status</label>
+
+                        <select id="new_status" name="new_status">
+                            <?php foreach ($nextStatuses as $status): ?>
+                                <option value="<?= escapeHtml($status) ?>">
+                                    <?= escapeHtml($status) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="status_note">
+                            Notiz zur Statusänderung (optional)
+                        </label>
+
+                        <input
+                            type="text"
+                            id="status_note"
+                            name="note"
+                            maxlength="300"
+                        >
+                    </div>
+
+                    <div class="form-actions">
+                        <button type="submit" class="button">
+                            Status ändern
+                        </button>
+                    </div>
+
                 </form>
+
+                <?php if ($repair['status'] !== 'Storniert'): ?>
+                    <form
+                        method="POST"
+                        action="cancel-repair.php"
+                        class="inline-form"
+                        onsubmit="return confirm('Auftrag wirklich stornieren?');"
+                    >
+                        <input
+                            type="hidden"
+                            name="csrf_token"
+                            value="<?= escapeHtml($_SESSION['csrf_token']) ?>"
+                        >
+
+                        <input
+                            type="hidden"
+                            name="id"
+                            value="<?= (int) $id ?>"
+                        >
+
+                        <button type="submit" class="button-danger">
+                            Auftrag stornieren
+                        </button>
+                    </form>
+                <?php endif; ?>
+
             <?php endif; ?>
 
         </section>

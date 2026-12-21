@@ -139,6 +139,29 @@ final class RepairRepositoryTest extends TestCase
             ->fetchColumn();
     }
 
+    private function advanceTo(int $repairId, string $targetStatus): void
+    {
+        $paths = [
+            'Diagnose' => ['Diagnose'],
+            'In Bearbeitung' => ['Diagnose', 'In Bearbeitung'],
+            'Abholbereit' => ['Diagnose', 'In Bearbeitung', 'Abholbereit'],
+            'Abgeschlossen' => [
+                'Diagnose',
+                'Kostenvoranschlag',
+                'Wartet auf Freigabe',
+                'In Bearbeitung',
+                'Abholbereit',
+                'Abgeschlossen'
+            ]
+        ];
+
+        foreach ($paths[$targetStatus] as $status) {
+            self::assertTrue(
+                $this->repository->changeStatus($repairId, $status)
+            );
+        }
+    }
+
     public function testCreateStoresRepairWithExistingCustomer(): void
     {
         $customerId = $this->createCustomer('Max Mustermann');
@@ -285,8 +308,19 @@ final class RepairRepositoryTest extends TestCase
 
         $history = $this->historyFor($id);
 
-        self::assertCount(1, $history);
+        self::assertCount(2, $history);
         self::assertSame('created', $history[0]['event_type']);
+        self::assertSame('details_changed', $history[1]['event_type']);
+        self::assertStringContainsString('Modell', $history[1]['note']);
+        self::assertStringContainsString(
+            'ThinkPad T14 Gen 2',
+            $history[1]['note']
+        );
+        self::assertStringContainsString('Hersteller', $history[1]['note']);
+        self::assertStringContainsString(
+            'Fehlerbeschreibung',
+            $history[1]['note']
+        );
     }
 
     public function testUpdateReturnsFalseForMissingRepair(): void
@@ -365,9 +399,7 @@ final class RepairRepositoryTest extends TestCase
     {
         $id = $this->repository->create($this->validRepair());
 
-        self::assertTrue(
-            $this->repository->changeStatus($id, 'Abgeschlossen')
-        );
+        $this->advanceTo($id, 'Abgeschlossen');
 
         $repair = $this->repository->findById($id);
 
@@ -377,9 +409,11 @@ final class RepairRepositoryTest extends TestCase
 
         $events = array_column($this->historyFor($id), 'event_type');
 
+        self::assertSame('created', $events[0]);
+        self::assertSame('archived', $events[count($events) - 1]);
         self::assertSame(
-            ['created', 'status_changed', 'archived'],
-            $events
+            6,
+            count(array_keys($events, 'status_changed', true))
         );
     }
 
@@ -574,17 +608,17 @@ final class RepairRepositoryTest extends TestCase
         $history = $this->historyFor($id);
 
         self::assertSame(
-            ['created', 'status_changed', 'note_added'],
+            ['created', 'details_changed', 'status_changed', 'note_added'],
             array_column($history, 'event_type')
         );
         self::assertSame('Angenommen', $history[0]['new_status']);
-        self::assertSame('Geprüft', $history[1]['note']);
+        self::assertSame('Geprüft', $history[2]['note']);
 
         $count = (int) $this->pdo
             ->query('SELECT COUNT(*) FROM repair_history')
             ->fetchColumn();
 
-        self::assertSame(3, $count);
+        self::assertSame(4, $count);
     }
 
     public function testPhysicalDeleteIsNotAvailable(): void
@@ -609,7 +643,7 @@ final class RepairRepositoryTest extends TestCase
         $archivedId = $this->repository->create($this->validRepair());
         $cancelledId = $this->repository->create($this->validRepair());
 
-        $this->repository->changeStatus($archivedId, 'Abgeschlossen');
+        $this->advanceTo($archivedId, 'Abgeschlossen');
         $this->repository->changeStatus($cancelledId, 'Storniert');
 
         self::assertSame(
@@ -685,5 +719,219 @@ final class RepairRepositoryTest extends TestCase
     {
         self::assertSame([], $this->repository->findHistory(999));
         self::assertSame([], $this->repository->findHistory(0));
+    }
+
+    public function testChangeStatusRejectsSkippingWorkflowStep(): void
+    {
+        $id = $this->repository->create($this->validRepair());
+
+        try {
+            $this->repository->changeStatus($id, 'Abholbereit');
+            self::fail('Skipping workflow steps must be rejected.');
+        } catch (InvalidArgumentException $error) {
+            self::assertStringContainsString(
+                'nicht erlaubt',
+                $error->getMessage()
+            );
+        }
+
+        self::assertSame(
+            'Angenommen',
+            $this->repository->findById($id)['status']
+        );
+        self::assertCount(1, $this->historyFor($id));
+    }
+
+    public function testCompletedRepairIsTerminal(): void
+    {
+        $id = $this->repository->create($this->validRepair());
+        $this->advanceTo($id, 'Abgeschlossen');
+
+        try {
+            $this->repository->changeStatus($id, 'Angenommen');
+            self::fail('Archived repairs must not change status.');
+        } catch (InvalidArgumentException $error) {
+            self::assertStringContainsString(
+                'archivierter Auftrag',
+                $error->getMessage()
+            );
+        }
+
+        self::assertSame(
+            'Abgeschlossen',
+            $this->repository->findById($id)['status']
+        );
+    }
+
+    public function testCancelledRepairCannotBeResumed(): void
+    {
+        $id = $this->repository->create($this->validRepair());
+        $this->repository->changeStatus($id, 'Storniert', 'Kunde');
+
+        try {
+            $this->repository->changeStatus($id, 'In Bearbeitung');
+            self::fail('Cancelled repairs must not leave the terminal state.');
+        } catch (InvalidArgumentException $error) {
+            self::assertStringContainsString(
+                'nicht erlaubt',
+                $error->getMessage()
+            );
+        }
+
+        self::assertSame(
+            'Storniert',
+            $this->repository->findById($id)['status']
+        );
+        self::assertNull($this->repository->findById($id)['archived_at']);
+    }
+
+    public function testWaitingForPartsCanReturnToWork(): void
+    {
+        $id = $this->repository->create($this->validRepair());
+
+        self::assertTrue($this->repository->changeStatus($id, 'Diagnose'));
+        self::assertTrue(
+            $this->repository->changeStatus($id, 'In Bearbeitung')
+        );
+        self::assertTrue(
+            $this->repository->changeStatus(
+                $id,
+                'Wartet auf Ersatzteile'
+            )
+        );
+        self::assertTrue(
+            $this->repository->changeStatus($id, 'In Bearbeitung')
+        );
+
+        self::assertSame(
+            'In Bearbeitung',
+            $this->repository->findById($id)['status']
+        );
+    }
+
+    public function testEveryActiveStatusCanBeCancelled(): void
+    {
+        $id = $this->repository->create($this->validRepair());
+        $this->advanceTo($id, 'Abholbereit');
+
+        self::assertTrue(
+            $this->repository->changeStatus($id, 'Storniert')
+        );
+        self::assertSame(
+            'Storniert',
+            $this->repository->findById($id)['status']
+        );
+    }
+
+    public function testArchivedRepairRejectsRepositoryChanges(): void
+    {
+        $employeeId = $this->createEmployee();
+        $id = $this->repository->create($this->validRepair());
+        $this->advanceTo($id, 'Abgeschlossen');
+
+        $operations = [
+            'update' => fn () => $this->repository->update(
+                $id,
+                ['model' => 'Geändertes Modell']
+            ),
+            'addNote' => fn () => $this->repository->addNote($id, 'Notiz'),
+            'assignEmployee' => fn () => $this->repository->assignEmployee(
+                $id,
+                $employeeId
+            ),
+            'changeStatus' => fn () => $this->repository->changeStatus(
+                $id,
+                'In Bearbeitung'
+            )
+        ];
+
+        foreach ($operations as $name => $operation) {
+            try {
+                $operation();
+                self::fail("Archived repair must reject {$name}().");
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString(
+                    'archivierter Auftrag',
+                    $error->getMessage()
+                );
+            }
+        }
+
+        $repair = $this->repository->findById($id);
+
+        self::assertSame('Abgeschlossen', $repair['status']);
+        self::assertNull($repair['assigned_employee_id']);
+        self::assertNotSame('Geändertes Modell', $repair['model']);
+    }
+
+    public function testUpdateWithUnchangedDataWritesNoHistory(): void
+    {
+        $id = $this->repository->create($this->validRepair());
+
+        self::assertTrue(
+            $this->repository->update($id, [
+                'model' => 'ThinkPad T14',
+                'device_type' => 'Laptop',
+                'issue_description' => 'Akku lädt nicht'
+            ])
+        );
+
+        self::assertCount(1, $this->historyFor($id));
+    }
+
+    public function testUpdateRecordsCustomerChangeWithNames(): void
+    {
+        $oldCustomer = $this->createCustomer('Max Mustermann');
+        $newCustomer = $this->createCustomer('Erika Musterfrau');
+        $id = $this->repository->create(
+            $this->validRepair(['customer_id' => $oldCustomer])
+        );
+
+        self::assertTrue(
+            $this->repository->update($id, ['customer_id' => $newCustomer])
+        );
+
+        $history = $this->historyFor($id);
+
+        self::assertCount(2, $history);
+        self::assertSame('details_changed', $history[1]['event_type']);
+        self::assertStringContainsString(
+            'Max Mustermann',
+            $history[1]['note']
+        );
+        self::assertStringContainsString(
+            'Erika Musterfrau',
+            $history[1]['note']
+        );
+    }
+
+    public function testFailedConditionalUpdateRollsBackStatusChange(): void
+    {
+        $id = $this->repository->create($this->validRepair());
+
+        $this->pdo->exec("
+            CREATE TRIGGER block_status_update
+            BEFORE UPDATE ON repairs
+            BEGIN
+                SELECT RAISE(IGNORE);
+            END
+        ");
+
+        try {
+            $this->repository->changeStatus($id, 'Diagnose');
+            self::fail('A stale conditional update must fail.');
+        } catch (RuntimeException $error) {
+            self::assertStringContainsString(
+                'zwischenzeitlich',
+                $error->getMessage()
+            );
+        }
+
+        self::assertFalse($this->pdo->inTransaction());
+        self::assertSame(
+            'Angenommen',
+            $this->repository->findById($id)['status']
+        );
+        self::assertCount(1, $this->historyFor($id));
     }
 }

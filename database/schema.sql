@@ -1,6 +1,6 @@
--- Werkstatt Manager, schema version 1
+-- Werkstatt Manager, schema version 2
 -- Mirrors the structure produced by
--- database/migrations/001_service_center.sql
+-- database/migrations/001_service_center.sql and 002_details_changed_event.sql
 
 CREATE TABLE customers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,7 +76,8 @@ CREATE TABLE repair_history (
                 'note_added',
                 'employee_assigned',
                 'archived',
-                'migration_imported'
+                'migration_imported',
+                'details_changed'
             )
         ),
 
@@ -110,4 +111,4 @@ CREATE INDEX idx_repairs_received
 CREATE INDEX idx_history_repair
     ON repair_history(repair_id);
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

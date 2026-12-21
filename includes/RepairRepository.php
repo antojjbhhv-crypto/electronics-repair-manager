@@ -6,6 +6,7 @@ namespace App;
 
 use InvalidArgumentException;
 use PDO;
+use RuntimeException;
 use Throwable;
 
 class RepairRepository
@@ -20,6 +21,50 @@ class RepairRepository
         'Abholbereit',
         'Abgeschlossen',
         'Storniert'
+    ];
+
+    /**
+     * Explicit workflow transitions. Terminal states have no outgoing edges;
+     * cancellation is allowed from every active status.
+     */
+    private const ALLOWED_TRANSITIONS = [
+        'Angenommen' => ['Diagnose', 'Storniert'],
+        'Diagnose' => [
+            'Kostenvoranschlag',
+            'In Bearbeitung',
+            'Wartet auf Ersatzteile',
+            'Storniert'
+        ],
+        'Kostenvoranschlag' => ['Wartet auf Freigabe', 'Storniert'],
+        'Wartet auf Freigabe' => [
+            'Kostenvoranschlag',
+            'In Bearbeitung',
+            'Storniert'
+        ],
+        'In Bearbeitung' => [
+            'Wartet auf Ersatzteile',
+            'Abholbereit',
+            'Abgeschlossen',
+            'Storniert'
+        ],
+        'Wartet auf Ersatzteile' => [
+            'In Bearbeitung',
+            'Abholbereit',
+            'Abgeschlossen',
+            'Storniert'
+        ],
+        'Abholbereit' => ['Abgeschlossen', 'Storniert'],
+        'Abgeschlossen' => [],
+        'Storniert' => []
+    ];
+
+    private const FIELD_LABELS = [
+        'customer_id' => 'Kunde',
+        'device_type' => 'Gerätetyp',
+        'manufacturer' => 'Hersteller',
+        'model' => 'Modell',
+        'serial_number' => 'Seriennummer',
+        'issue_description' => 'Fehlerbeschreibung'
     ];
 
     private const DEFAULT_STATUS = 'Angenommen';
@@ -250,11 +295,18 @@ class RepairRepository
     }
 
     /**
-     * Update editable repair fields.
+     * Return the statuses that may follow the given status.
+     */
+    public static function allowedNextStatuses(string $status): array
+    {
+        return self::ALLOWED_TRANSITIONS[$status] ?? [];
+    }
+
+    /**
+     * Update editable repair fields and record the changed values in history.
      *
      * The status is never changed here, use changeStatus().
-     *
-     * Returns false if the repair does not exist.
+     * Archived repairs are immutable. Returns false if the repair does not exist.
      */
     public function update(int $id, array $data): bool
     {
@@ -270,12 +322,7 @@ class RepairRepository
 
         $this->assertKnownFields($data, self::UPDATE_FIELDS);
 
-        if (!$this->repairExists($id)) {
-            return false;
-        }
-
-        $assignments = [];
-        $parameters = ['id' => $id];
+        $normalized = [];
 
         if (array_key_exists('customer_id', $data)) {
             $customerId = $this->resolveCustomerId(
@@ -288,14 +335,12 @@ class RepairRepository
                 );
             }
 
-            $assignments[] = 'customer_id = :customer_id';
-            $parameters['customer_id'] = $customerId;
+            $normalized['customer_id'] = $customerId;
         }
 
         foreach (['device_type', 'model', 'issue_description'] as $field) {
             if (array_key_exists($field, $data)) {
-                $assignments[] = "{$field} = :{$field}";
-                $parameters[$field] = $this->requiredString(
+                $normalized[$field] = $this->requiredString(
                     $data,
                     $field
                 );
@@ -304,25 +349,79 @@ class RepairRepository
 
         foreach (['manufacturer', 'serial_number'] as $field) {
             if (array_key_exists($field, $data)) {
-                $assignments[] = "{$field} = :{$field}";
-                $parameters[$field] = $this->optionalString(
+                $normalized[$field] = $this->optionalString(
                     $data,
                     $field
                 );
             }
         }
 
-        $assignments[] = 'updated_at = CURRENT_TIMESTAMP';
+        return $this->transactional(
+            function () use ($id, $normalized): bool {
+                $repair = $this->fetchStatusRow($id);
 
-        $statement = $this->pdo->prepare(
-            'UPDATE repairs SET '
-            . implode(', ', $assignments)
-            . ' WHERE id = :id'
+                if ($repair === null) {
+                    return false;
+                }
+
+                $this->assertNotArchived($repair);
+
+                $assignments = [];
+                $parameters = ['id' => $id];
+                $changes = [];
+
+                foreach ($normalized as $field => $newValue) {
+                    $oldRaw = $repair[$field] ?? null;
+                    $oldValue = $field === 'customer_id'
+                        ? ($oldRaw === null ? null : (int) $oldRaw)
+                        : ($oldRaw === null ? null : (string) $oldRaw);
+
+                    if ($oldValue === $newValue) {
+                        continue;
+                    }
+
+                    $assignments[] = "{$field} = :{$field}";
+                    $parameters[$field] = $newValue;
+                    $changes[] = $this->describeChange(
+                        $field,
+                        $oldValue,
+                        $newValue
+                    );
+                }
+
+                if ($assignments === []) {
+                    return true;
+                }
+
+                $assignments[] = 'updated_at = CURRENT_TIMESTAMP';
+
+                $statement = $this->pdo->prepare(
+                    'UPDATE repairs SET '
+                    . implode(', ', $assignments)
+                    . ' WHERE id = :id AND archived_at IS NULL'
+                );
+
+                $statement->execute($parameters);
+
+                if ($statement->rowCount() !== 1) {
+                    throw new RuntimeException(
+                        'Der Auftrag wurde zwischenzeitlich geändert '
+                        . 'oder archiviert.'
+                    );
+                }
+
+                $this->saveHistory(
+                    $id,
+                    'details_changed',
+                    null,
+                    null,
+                    'Auftragsdaten geändert: '
+                        . implode('; ', $changes)
+                );
+
+                return true;
+            }
         );
-
-        $statement->execute($parameters);
-
-        return true;
     }
 
     /**
@@ -343,20 +442,24 @@ class RepairRepository
         $status = $this->resolveStatus($newStatus);
         $note = $this->normalizeNote($note);
 
-        $repair = $this->fetchStatusRow($id);
-
-        if ($repair === null) {
-            return false;
-        }
-
-        $oldStatus = (string) $repair['status'];
-
-        if ($oldStatus === $status) {
-            return false;
-        }
-
         return $this->transactional(
-            function () use ($id, $oldStatus, $status, $note): bool {
+            function () use ($id, $status, $note): bool {
+                $repair = $this->fetchStatusRow($id);
+
+                if ($repair === null) {
+                    return false;
+                }
+
+                $this->assertNotArchived($repair);
+
+                $oldStatus = (string) $repair['status'];
+
+                if ($oldStatus === $status) {
+                    return false;
+                }
+
+                $this->assertTransitionAllowed($oldStatus, $status);
+
                 if ($status === self::COMPLETED_STATUS) {
                     $statement = $this->pdo->prepare("
                         UPDATE repairs
@@ -372,6 +475,8 @@ class RepairRepository
                                 CURRENT_TIMESTAMP
                             )
                         WHERE id = :id
+                        AND status = :old_status
+                        AND archived_at IS NULL
                     ");
                 } else {
                     $statement = $this->pdo->prepare("
@@ -380,13 +485,23 @@ class RepairRepository
                             status = :status,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = :id
+                        AND status = :old_status
+                        AND archived_at IS NULL
                     ");
                 }
 
                 $statement->execute([
                     'status' => $status,
-                    'id' => $id
+                    'id' => $id,
+                    'old_status' => $oldStatus
                 ]);
+
+                if ($statement->rowCount() !== 1) {
+                    throw new RuntimeException(
+                        'Der Status des Auftrags wurde zwischenzeitlich '
+                        . 'geändert.'
+                    );
+                }
 
                 $this->saveHistory(
                     $id,
@@ -427,61 +542,68 @@ class RepairRepository
             return false;
         }
 
-        $repair = $this->fetchStatusRow($repairId);
-
-        if ($repair === null) {
-            return false;
-        }
-
-        $currentEmployeeId = $repair['assigned_employee_id'] === null
-            ? null
-            : (int) $repair['assigned_employee_id'];
-
-        if ($currentEmployeeId === $employeeId) {
-            return false;
-        }
-
-        $employeeName = null;
-
-        if ($employeeId !== null) {
-            $employee = $this->fetchEmployee($employeeId);
-
-            if ($employee === null) {
-                throw new InvalidArgumentException(
-                    'Mitarbeiter nicht gefunden.'
-                );
-            }
-
-            if ((int) $employee['is_active'] !== 1) {
-                throw new InvalidArgumentException(
-                    'Der Mitarbeiter ist nicht aktiv.'
-                );
-            }
-
-            $employeeName = (string) $employee['full_name'];
-        }
-
         $note = $this->normalizeNote($note);
 
         return $this->transactional(
-            function () use (
-                $repairId,
-                $employeeId,
-                $employeeName,
-                $note
-            ): bool {
+            function () use ($repairId, $employeeId, $note): bool {
+                $repair = $this->fetchStatusRow($repairId);
+
+                if ($repair === null) {
+                    return false;
+                }
+
+                $this->assertNotArchived($repair);
+
+                $currentEmployeeId = $repair['assigned_employee_id'] === null
+                    ? null
+                    : (int) $repair['assigned_employee_id'];
+
+                if ($currentEmployeeId === $employeeId) {
+                    return false;
+                }
+
+                $employeeName = null;
+
+                if ($employeeId !== null) {
+                    $employee = $this->fetchEmployee($employeeId);
+
+                    if ($employee === null) {
+                        throw new InvalidArgumentException(
+                            'Mitarbeiter nicht gefunden.'
+                        );
+                    }
+
+                    if ((int) $employee['is_active'] !== 1) {
+                        throw new InvalidArgumentException(
+                            'Der Mitarbeiter ist nicht aktiv.'
+                        );
+                    }
+
+                    $employeeName = (string) $employee['full_name'];
+                }
+
                 $statement = $this->pdo->prepare("
                     UPDATE repairs
                     SET
                         assigned_employee_id = :employee_id,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = :id
+                    AND archived_at IS NULL
+                    AND assigned_employee_id IS :current_employee_id
                 ");
 
                 $statement->execute([
                     'employee_id' => $employeeId,
-                    'id' => $repairId
+                    'id' => $repairId,
+                    'current_employee_id' => $currentEmployeeId
                 ]);
+
+                if ($statement->rowCount() !== 1) {
+                    throw new RuntimeException(
+                        'Die Mitarbeiterzuweisung wurde zwischenzeitlich '
+                        . 'geändert.'
+                    );
+                }
 
                 $this->saveHistory(
                     $repairId,
@@ -515,18 +637,26 @@ class RepairRepository
             );
         }
 
-        if (!$this->repairExists($repairId)) {
-            throw new InvalidArgumentException(
-                'Reparatur nicht gefunden.'
-            );
-        }
+        return $this->transactional(
+            function () use ($repairId, $text): int {
+                $repair = $this->fetchStatusRow($repairId);
 
-        return $this->saveHistory(
-            $repairId,
-            'note_added',
-            null,
-            null,
-            $text
+                if ($repair === null) {
+                    throw new InvalidArgumentException(
+                        'Reparatur nicht gefunden.'
+                    );
+                }
+
+                $this->assertNotArchived($repair);
+
+                return $this->saveHistory(
+                    $repairId,
+                    'note_added',
+                    null,
+                    null,
+                    $text
+                );
+            }
         );
     }
 
@@ -560,8 +690,14 @@ class RepairRepository
         $statement = $this->pdo->prepare("
             SELECT
                 id,
+                customer_id,
                 status,
                 assigned_employee_id,
+                device_type,
+                manufacturer,
+                model,
+                serial_number,
+                issue_description,
                 completed_at,
                 archived_at
             FROM repairs
@@ -693,6 +829,67 @@ class RepairRepository
         }
 
         return $text;
+    }
+
+    private function assertNotArchived(array $repair): void
+    {
+        if (($repair['archived_at'] ?? null) !== null) {
+            throw new InvalidArgumentException(
+                'Ein archivierter Auftrag kann nicht geändert werden.'
+            );
+        }
+    }
+
+    private function assertTransitionAllowed(
+        string $oldStatus,
+        string $newStatus
+    ): void {
+        $allowed = self::ALLOWED_TRANSITIONS[$oldStatus] ?? [];
+
+        if (!in_array($newStatus, $allowed, true)) {
+            throw new InvalidArgumentException(
+                "Statuswechsel von '{$oldStatus}' nach '{$newStatus}' "
+                . 'ist nicht erlaubt.'
+            );
+        }
+    }
+
+    private function describeChange(
+        string $field,
+        int|string|null $oldValue,
+        int|string|null $newValue
+    ): string {
+        $label = self::FIELD_LABELS[$field] ?? $field;
+
+        if ($field === 'customer_id') {
+            $oldValue = $oldValue === null
+                ? null
+                : ($this->fetchCustomerName((int) $oldValue) ?? (string) $oldValue);
+            $newValue = $newValue === null
+                ? null
+                : ($this->fetchCustomerName((int) $newValue) ?? (string) $newValue);
+        }
+
+        $format = static function (int|string|null $value): string {
+            return $value === null ? '—' : '„' . $value . '“';
+        };
+
+        return $label . ': ' . $format($oldValue)
+            . ' → ' . $format($newValue);
+    }
+
+    private function fetchCustomerName(int $id): ?string
+    {
+        $statement = $this->pdo->prepare("
+            SELECT full_name
+            FROM customers
+            WHERE id = :id
+        ");
+        $statement->execute(['id' => $id]);
+
+        $name = $statement->fetchColumn();
+
+        return $name === false ? null : (string) $name;
     }
 
     private function resolveCustomerId(mixed $value): int

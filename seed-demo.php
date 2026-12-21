@@ -108,6 +108,8 @@ $monitor = $repairs->create([
 ]);
 
 $repairs->assignEmployee($monitor, $jonas);
+$repairs->changeStatus($monitor, 'Diagnose', 'Netzteil defekt.');
+$repairs->changeStatus($monitor, 'In Bearbeitung', 'Reparatur begonnen.');
 $repairs->changeStatus(
     $monitor,
     'Wartet auf Ersatzteile',
@@ -122,6 +124,8 @@ $printer = $repairs->create([
     'issue_description' => 'Papierstau im Zufuhrfach.'
 ]);
 
+$repairs->changeStatus($printer, 'Diagnose', 'Papierstau bestätigt.');
+$repairs->changeStatus($printer, 'In Bearbeitung', 'Gerät wird gereinigt.');
 $repairs->changeStatus($printer, 'Abholbereit', 'Gerät ist gereinigt.');
 
 $macbook = $repairs->create([
@@ -133,6 +137,11 @@ $macbook = $repairs->create([
 ]);
 
 $repairs->assignEmployee($macbook, $miriam);
+$repairs->changeStatus($macbook, 'Diagnose', 'Tastaturdefekt bestätigt.');
+$repairs->changeStatus($macbook, 'Kostenvoranschlag', 'Kosten aufgestellt.');
+$repairs->changeStatus($macbook, 'Wartet auf Freigabe', 'Kunde informiert.');
+$repairs->changeStatus($macbook, 'In Bearbeitung', 'Kunde hat freigegeben.');
+$repairs->changeStatus($macbook, 'Abholbereit', 'Tastatur ersetzt.');
 $repairs->changeStatus(
     $macbook,
     'Abgeschlossen',
