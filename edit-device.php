@@ -40,6 +40,8 @@ if ($repair === null) {
 }
 
 $isArchived = $repair['archived_at'] !== null;
+$isCancelled = $repair['status'] === 'Storniert';
+$isReadOnly = $isArchived || $isCancelled;
 
 if (!isset($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
@@ -68,10 +70,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     ) {
         $error = 'Ungültige Anfrage. Bitte versuchen Sie es erneut.';
 
-    } elseif ($isArchived) {
+    } elseif ($isReadOnly) {
 
-        $error = 'Dieser Auftrag ist archiviert und kann nicht mehr '
-            . 'geändert werden.';
+        $error = $isArchived
+            ? 'Dieser Auftrag ist archiviert und kann nicht mehr '
+                . 'geändert werden.'
+            : 'Dieser Auftrag ist storniert und kann nicht mehr '
+                . 'geändert werden.';
 
     } else {
 
@@ -149,10 +154,14 @@ renderHeader(
             </div>
         <?php endif; ?>
 
-        <?php if ($isArchived): ?>
+        <?php if ($isReadOnly): ?>
 
             <p class="notice">
-                Dieser Auftrag ist abgeschlossen und archiviert.
+                <?php if ($isArchived): ?>
+                    Dieser Auftrag ist abgeschlossen und archiviert.
+                <?php else: ?>
+                    Dieser Auftrag wurde storniert.
+                <?php endif; ?>
                 Die Daten können nur noch angesehen werden.
             </p>
 
@@ -164,9 +173,18 @@ renderHeader(
                     Auftrag ansehen
                 </a>
 
-                <a href="archive.php" class="button-secondary">
-                    Zurück
-                </a>
+                <?php if ($isArchived): ?>
+                    <a href="archive.php" class="button-secondary">
+                        Zurück
+                    </a>
+                <?php else: ?>
+                    <a
+                        href="repairs.php?status=Storniert"
+                        class="button-secondary"
+                    >
+                        Zurück
+                    </a>
+                <?php endif; ?>
             </div>
 
         <?php else: ?>
@@ -189,7 +207,12 @@ renderHeader(
                         <?php foreach ($customers as $customer): ?>
                             <option
                                 value="<?= (int) $customer['id'] ?>"
-                                <?= $form['customer_id'] === (string) $customer['id'] ? 'selected' : '' ?>
+                                <?php if (
+                                    $form['customer_id']
+                                    === (string) $customer['id']
+                                ): ?>
+                                    selected
+                                <?php endif; ?>
                             >
                                 <?= escapeHtml((string) $customer['full_name']) ?>
                             </option>

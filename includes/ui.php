@@ -53,6 +53,7 @@ function eventClass(string $eventType): string
         'employee_assigned' => 'event-assign',
         'archived' => 'event-archive',
         'migration_imported' => 'event-import',
+        'details_changed' => 'event-status',
         default => 'event-note'
     };
 }
@@ -149,6 +150,8 @@ function renderFooter(): void
         <p>Werkstatt Manager · Interne Anwendung für Reparaturaufträge</p>
     </div>
 </footer>
+
+<script src="assets/app.js" defer></script>
 
 </body>
 </html>

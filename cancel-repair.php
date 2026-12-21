@@ -50,6 +50,11 @@ try {
         exit('Ein archivierter Auftrag kann nicht storniert werden.');
     }
 
+    if ($repair['status'] === 'Storniert') {
+        http_response_code(409);
+        exit('Der Auftrag ist bereits storniert.');
+    }
+
     $repository->changeStatus(
         $id,
         'Storniert',

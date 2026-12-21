@@ -26,7 +26,8 @@ zuordnen, Status verfolgen und jeden Schritt nachvollziehbar dokumentieren.
 - Notizen zu einem Auftrag
 - automatischer Verlaufseintrag bei jeder Änderung (angelegt, Status geändert,
   Notiz, Mitarbeiter zugewiesen, archiviert, Auftragsdaten geändert)
-- Archivierte Aufträge sind auf Repository-Ebene unveränderlich
+- neue Aufträge starten immer im Status `Angenommen`
+- Archivierte und stornierte Aufträge sind auf Repository-Ebene unveränderlich
 - Archiv für abgeschlossene Aufträge
 - Stornieren statt Löschen: Aufträge bleiben dauerhaft erhalten
 - Kundenverwaltung mit Suche
@@ -117,11 +118,14 @@ Bearbeitung` oder `Abgeschlossen → Angenommen`, werden mit
 Aufträge werden nie gelöscht. Ein abgeschlossener Auftrag bekommt
 `completed_at` und `archived_at` und wandert ins Archiv; ein stornierter
 Auftrag bleibt mit dem Status `Storniert` erhalten. `delete-device.php`
-antwortet deshalb nur noch mit HTTP 410. Archivierte Aufträge sind nicht nur
-in der Oberfläche gesperrt: `update()`, `addNote()`, `assignEmployee()` und
-`changeStatus()` lehnen Änderungen an archivierten Aufträgen ebenfalls ab.
-Jede tatsächliche Änderung der Auftragsdaten schreibt ein Ereignis
-`details_changed` mit den alten und neuen Werten in `repair_history`.
+antwortet deshalb nur noch mit HTTP 410. Archivierte und stornierte Aufträge
+sind nicht nur in der Oberfläche gesperrt: `update()`, `addNote()`,
+`assignEmployee()` und `changeStatus()` lehnen Änderungen an archivierten
+Aufträgen ab; `update()`, `addNote()` und `assignEmployee()` lehnen außerdem
+Änderungen an stornierten Aufträgen ab. Neue Aufträge können nur mit dem
+Status `Angenommen` angelegt werden. Jede tatsächliche Änderung der
+Auftragsdaten schreibt ein Ereignis `details_changed` mit den alten und neuen
+Werten in `repair_history`.
 
 Die Fremdschlüsselprüfung wird bei jeder Verbindung eingeschaltet und
 anschließend geprüft. Die Schemaversion steht in `PRAGMA user_version`
@@ -189,15 +193,16 @@ Der Workflow `.github/workflows/tests.yml` führt dieselben Schritte auf GitHub
 Actions aus: PHP 8.4 mit `pdo_sqlite`, `sqlite3` und `mbstring`,
 `composer install` und `php vendor/bin/phpunit`.
 
-Aktueller Stand: 80 Tests mit 268 Zusicherungen, alle grün. Geprüft werden
+Aktueller Stand: 82 Tests mit 279 Zusicherungen, alle grün. Geprüft werden
 unter anderem:
 
 - Anlegen, Lesen und Aktualisieren von Aufträgen, Kunden und Mitarbeitern
 - Validierung der Eingaben und Ablehnung unbekannter Felder
+- Anlegen nur mit Startstatus `Angenommen`
 - Statuswechsel inklusive `completed_at`, `archived_at` und Verlaufseintrag
 - erlaubte Statusübergänge, Endstatus und Ablehnung unerlaubter Wechsel
 - Verlaufseintrag `details_changed` bei Änderungen der Auftragsdaten
-- Unveränderlichkeit archivierter Aufträge im Repository
+- Unveränderlichkeit archivierter und stornierter Aufträge im Repository
 - Rollback bei Fehlern innerhalb einer Transaktion und bei bedingten Updates
 - Zuweisung von Mitarbeitern, auch von deaktivierten
 - automatische Schema-Initialisierung, Migration von Version 1 auf 2,

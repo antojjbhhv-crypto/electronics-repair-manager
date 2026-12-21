@@ -227,6 +227,27 @@ final class RepairRepositoryTest extends TestCase
         );
     }
 
+    public function testCreateRejectsNonInitialStatus(): void
+    {
+        foreach (['Diagnose', 'Abgeschlossen', 'Storniert'] as $status) {
+            try {
+                $this->repository->create(
+                    $this->validRepair(['status' => $status])
+                );
+                self::fail(
+                    "Creation with status {$status} must be rejected."
+                );
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString(
+                    'angelegt werden',
+                    $error->getMessage()
+                );
+            }
+        }
+
+        self::assertSame(0, $this->countRepairs());
+    }
+
     public function testCreateRejectsEmptyRequiredField(): void
     {
         $this->expectException(InvalidArgumentException::class);
@@ -783,6 +804,44 @@ final class RepairRepositoryTest extends TestCase
             $this->repository->findById($id)['status']
         );
         self::assertNull($this->repository->findById($id)['archived_at']);
+    }
+
+    public function testCancelledRepairRejectsRepositoryChanges(): void
+    {
+        $employeeId = $this->createEmployee();
+        $id = $this->repository->create($this->validRepair());
+        $this->repository->changeStatus($id, 'Storniert', 'Kunde');
+
+        $operations = [
+            'update' => fn () => $this->repository->update(
+                $id,
+                ['model' => 'Geändertes Modell']
+            ),
+            'addNote' => fn () => $this->repository->addNote($id, 'Notiz'),
+            'assignEmployee' => fn () => $this->repository->assignEmployee(
+                $id,
+                $employeeId
+            )
+        ];
+
+        foreach ($operations as $name => $operation) {
+            try {
+                $operation();
+                self::fail("Cancelled repair must reject {$name}().");
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString(
+                    'stornierter Auftrag',
+                    $error->getMessage()
+                );
+            }
+        }
+
+        $repair = $this->repository->findById($id);
+
+        self::assertSame('Storniert', $repair['status']);
+        self::assertSame('ThinkPad T14', $repair['model']);
+        self::assertNull($repair['assigned_employee_id']);
+        self::assertCount(2, $this->historyFor($id));
     }
 
     public function testWaitingForPartsCanReturnToWork(): void

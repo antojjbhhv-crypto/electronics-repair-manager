@@ -62,7 +62,9 @@ if ($repair === null) {
 }
 
 $isArchived = $repair['archived_at'] !== null;
-$nextStatuses = $isArchived
+$isCancelled = $repair['status'] === 'Storniert';
+$isReadOnly = $isArchived || $isCancelled;
+$nextStatuses = $isReadOnly
     ? []
     : RepairRepository::allowedNextStatuses((string) $repair['status']);
 
@@ -92,9 +94,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit('Unbekannte Aktion.');
     }
 
-    if ($isArchived) {
-        $error = 'Dieser Auftrag ist archiviert und kann nicht mehr '
-            . 'geändert werden.';
+    if ($isReadOnly) {
+        $error = $isArchived
+            ? 'Dieser Auftrag ist archiviert und kann nicht mehr '
+                . 'geändert werden.'
+            : 'Dieser Auftrag ist storniert und kann nicht mehr '
+                . 'geändert werden.';
     } elseif ($action === 'status') {
 
         $newStatus = $_POST['new_status'] ?? '';
@@ -251,9 +256,13 @@ renderHeader(
         </div>
     <?php endif; ?>
 
-    <?php if ($isArchived): ?>
+    <?php if ($isReadOnly): ?>
         <div class="notice">
-            Dieser Auftrag ist abgeschlossen und archiviert.
+            <?php if ($isArchived): ?>
+                Dieser Auftrag ist abgeschlossen und archiviert.
+            <?php else: ?>
+                Dieser Auftrag wurde storniert.
+            <?php endif; ?>
             Die Daten können nur noch angesehen werden.
         </div>
     <?php endif; ?>
@@ -268,7 +277,7 @@ renderHeader(
                     Zurück
                 </a>
 
-                <?php if (!$isArchived): ?>
+                <?php if (!$isReadOnly): ?>
                     <a
                         href="edit-device.php?id=<?= (int) $id ?>"
                         class="button"
@@ -403,7 +412,7 @@ renderHeader(
 
     </section>
 
-    <?php if (!$isArchived): ?>
+    <?php if (!$isReadOnly): ?>
 
         <section class="repairs-section">
 
@@ -422,7 +431,7 @@ renderHeader(
                     method="POST"
                     action="repair-details.php?id=<?= (int) $id ?>"
                     class="stacked-form"
-                    onsubmit="var s=this.new_status.value;if(s==='Abgeschlossen'&&!confirm('Auftrag als abgeschlossen markieren und archivieren?')){return false;}if(s==='Storniert'&&!confirm('Auftrag wirklich stornieren?')){return false;}return true;"
+                    data-status-form
                 >
 
                     <input
@@ -471,7 +480,7 @@ renderHeader(
                         method="POST"
                         action="cancel-repair.php"
                         class="inline-form"
-                        onsubmit="return confirm('Auftrag wirklich stornieren?');"
+                        data-confirm="Auftrag wirklich stornieren?"
                     >
                         <input
                             type="hidden"
@@ -522,7 +531,12 @@ renderHeader(
                         <?php foreach ($activeEmployees as $employee): ?>
                             <option
                                 value="<?= (int) $employee['id'] ?>"
-                                <?= (int) $repair['assigned_employee_id'] === (int) $employee['id'] ? 'selected' : '' ?>
+                                <?php if (
+                                    (int) $repair['assigned_employee_id']
+                                    === (int) $employee['id']
+                                ): ?>
+                                    selected
+                                <?php endif; ?>
                             >
                                 <?= escapeHtml((string) $employee['full_name']) ?>
                                 (<?= escapeHtml((string) $employee['role']) ?>)

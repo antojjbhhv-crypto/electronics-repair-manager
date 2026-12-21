@@ -118,6 +118,13 @@ class RepairRepository
             $data['status'] ?? self::DEFAULT_STATUS
         );
 
+        if ($status !== self::DEFAULT_STATUS) {
+            throw new InvalidArgumentException(
+                "Ein Auftrag kann nur mit dem Status '"
+                . self::DEFAULT_STATUS . "' angelegt werden."
+            );
+        }
+
         $deviceType = $this->requiredString($data, 'device_type');
         $model = $this->requiredString($data, 'model');
         $issueDescription = $this->requiredString(
@@ -364,7 +371,7 @@ class RepairRepository
                     return false;
                 }
 
-                $this->assertNotArchived($repair);
+                $this->assertMutable($repair);
 
                 $assignments = [];
                 $parameters = ['id' => $id];
@@ -552,7 +559,7 @@ class RepairRepository
                     return false;
                 }
 
-                $this->assertNotArchived($repair);
+                $this->assertMutable($repair);
 
                 $currentEmployeeId = $repair['assigned_employee_id'] === null
                     ? null
@@ -647,7 +654,7 @@ class RepairRepository
                     );
                 }
 
-                $this->assertNotArchived($repair);
+                $this->assertMutable($repair);
 
                 return $this->saveHistory(
                     $repairId,
@@ -836,6 +843,17 @@ class RepairRepository
         if (($repair['archived_at'] ?? null) !== null) {
             throw new InvalidArgumentException(
                 'Ein archivierter Auftrag kann nicht geändert werden.'
+            );
+        }
+    }
+
+    private function assertMutable(array $repair): void
+    {
+        $this->assertNotArchived($repair);
+
+        if (($repair['status'] ?? null) === self::CANCELLED_STATUS) {
+            throw new InvalidArgumentException(
+                'Ein stornierter Auftrag kann nicht geändert werden.'
             );
         }
     }

@@ -103,6 +103,16 @@ try {
     $pdo->exec($migration);
     $pdo->exec($secondMigration);
 
+    $schemaVersion = (int) $pdo
+        ->query('PRAGMA user_version')
+        ->fetchColumn();
+
+    if ($schemaVersion !== DATABASE_SCHEMA_VERSION) {
+        throw new RuntimeException(
+            "Unexpected schema version after migration: {$schemaVersion}"
+        );
+    }
+
     $after = (int) $pdo
         ->query('SELECT COUNT(*) FROM repairs')
         ->fetchColumn();

@@ -22,7 +22,7 @@ php -S localhost:8000
 php vendor/bin/phpunit
 ```
 
-Ожидаемо: `OK (80 tests, 268 assertions)`.
+Ожидаемо: `OK (82 tests, 279 assertions)`.
 
 ## 2. Рассказ на 30 секунд
 
@@ -44,7 +44,7 @@ Werkstatt Manager — учебная веб-заявка для мастерск
 | 3:10–3:50 | Проведи заявку по цепочке до `Abgeschlossen` | «Заполняются `completed_at` и `archived_at`, заявка уходит в архив; из `Abgeschlossen` или `Storniert` назад нельзя» |
 | 3:50–4:20 | `/archive.php` | «Заявка не удалена, её можно открыть и увидеть историю; архивные данные неизменяемы на уровне репозитория» |
 | 4:20–4:50 | `/customers.php`, `/employees.php` | «Справочники связаны внешними ключами» |
-| 4:50–5:00 | `php vendor/bin/phpunit` | «80 тестов, 268 проверок; CI повторяет это на GitHub Actions» |
+| 4:50–5:00 | `php vendor/bin/phpunit` | «82 теста, 279 проверок; CI повторяет это на GitHub Actions» |
 
 ## 4. Шесть ключевых функций
 
@@ -97,7 +97,8 @@ Werkstatt Manager — учебная веб-заявка для мастерск
 3. `changeStatus()` внутри `transactional()` проверяет таблицу переходов,
    делает условный `UPDATE repairs` и `INSERT repair_history`; при ошибке
    оба изменения откатываются. `Abgeschlossen` и `Storniert` — конечные
-   статусы, архивные записи неизменяемы на уровне репозитория.
+   статусы; архивные и отменённые записи неизменяемы на уровне репозитория,
+   а новая заявка всегда создаётся в статусе `Angenommen`.
 4. `InvalidArgumentException`: статус меняется только через `changeStatus()`.
 5. Заполняются `completed_at` и `archived_at`, пишутся события
    `status_changed` и `archived`; список активных заявок её больше не показывает.
